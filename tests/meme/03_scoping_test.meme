@@ -1,0 +1,31 @@
+# 03_scoping_test.meme - Scope visibility, inner shadowing, and same-scope redefine tests
+use ../../ast
+use ../../checker
+
+test outer_define_visible_in_block:
+    create directory "tests/tmp"
+    define src1: String as "define x: Int as 10\nif true:\n    define y: Int as x + 5\n"
+    write file "tests/tmp/scope_outer.meme" with src1
+    define r1: VerifyResult as verify_file("tests/tmp/scope_outer.meme")
+    assert length of r1.errors == 0
+    assert r1.statements_checked == 2
+    delete file "tests/tmp/scope_outer.meme"
+
+test inner_shadow_allowed:
+    create directory "tests/tmp"
+    define src2: String as "define x: Int as 10\nif true:\n    define x: String as \"shadowed\"\n    print x\n"
+    write file "tests/tmp/scope_shadow.meme" with src2
+    define r2: VerifyResult as verify_file("tests/tmp/scope_shadow.meme")
+    assert length of r2.errors == 0
+    assert r2.statements_checked == 2
+    delete file "tests/tmp/scope_shadow.meme"
+
+test same_scope_redefine_rejected:
+    create directory "tests/tmp"
+    define src3: String as "define x: Int as 10\ndefine x: Int as 20\n"
+    write file "tests/tmp/scope_redefine.meme" with src3
+    define r3: VerifyResult as verify_file("tests/tmp/scope_redefine.meme")
+    assert length of r3.errors == 1
+    assert r3.errors[0].line == 2
+    assert r3.errors[0].message == "variable x is already declared in this scope"
+    delete file "tests/tmp/scope_redefine.meme"

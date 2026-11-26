@@ -1,0 +1,83 @@
+# 02_negative_fixtures_test.meme - Negative fixtures testing exact error messages
+use ../../ast
+use ../../checker
+
+test unknown_name_error:
+    create directory "tests/tmp"
+    define src1: String as "define a: Int as unknown_var\n"
+    write file "tests/tmp/neg_unknown_name.meme" with src1
+    define r1: VerifyResult as verify_file("tests/tmp/neg_unknown_name.meme")
+    assert length of r1.errors == 1
+    assert r1.errors[0].line == 1
+    assert r1.errors[0].message == "unknown name unknown_var"
+    delete file "tests/tmp/neg_unknown_name.meme"
+
+test define_type_mismatch_error:
+    create directory "tests/tmp"
+    define src2: String as "define x: Int as \"hello\"\n"
+    write file "tests/tmp/neg_define_mismatch.meme" with src2
+    define r2: VerifyResult as verify_file("tests/tmp/neg_define_mismatch.meme")
+    assert length of r2.errors == 1
+    assert r2.errors[0].line == 1
+    assert r2.errors[0].message == "type mismatch: variable x declared as Int but initialized with String"
+    delete file "tests/tmp/neg_define_mismatch.meme"
+
+test set_mismatch_error:
+    create directory "tests/tmp"
+    define src3: String as "define x: Int as 10\nset x to \"hello\"\n"
+    write file "tests/tmp/neg_set_mismatch.meme" with src3
+    define r3: VerifyResult as verify_file("tests/tmp/neg_set_mismatch.meme")
+    assert length of r3.errors == 1
+    assert r3.errors[0].line == 2
+    assert r3.errors[0].message == "cannot assign String to variable x of type Int"
+    delete file "tests/tmp/neg_set_mismatch.meme"
+
+test unknown_record_field_error:
+    create directory "tests/tmp"
+    define src4: String as "record Point:\n    x: Int\n    y: Int\n\ndefine p as Point(x=1, y=2)\nprint p.z\n"
+    write file "tests/tmp/neg_unknown_field.meme" with src4
+    define r4: VerifyResult as verify_file("tests/tmp/neg_unknown_field.meme")
+    assert length of r4.errors == 1
+    assert r4.errors[0].line == 6
+    assert r4.errors[0].message == "record Point has no field z"
+    delete file "tests/tmp/neg_unknown_field.meme"
+
+test arity_mismatch_error:
+    create directory "tests/tmp"
+    define src5: String as "function calc_sum(a: Int, b: Int) -> Int:\n    return a + b\n\ndefine r as calc_sum(1)\n"
+    write file "tests/tmp/neg_arity_mismatch.meme" with src5
+    define r5: VerifyResult as verify_file("tests/tmp/neg_arity_mismatch.meme")
+    assert length of r5.errors == 1
+    assert r5.errors[0].line == 4
+    assert r5.errors[0].message == "function calc_sum expects 2 arguments, got 1"
+    delete file "tests/tmp/neg_arity_mismatch.meme"
+
+test non_bool_if_condition_error:
+    create directory "tests/tmp"
+    define src6: String as "if 42:\n    print \"oops\"\n"
+    write file "tests/tmp/neg_non_bool_if.meme" with src6
+    define r6: VerifyResult as verify_file("tests/tmp/neg_non_bool_if.meme")
+    assert length of r6.errors == 1
+    assert r6.errors[0].line == 1
+    assert r6.errors[0].message == "if condition must be Bool, got Int"
+    delete file "tests/tmp/neg_non_bool_if.meme"
+
+test duplicate_record_field_error:
+    create directory "tests/tmp"
+    define src7: String as "record Item:\n    id: Int\n    id: String\n"
+    write file "tests/tmp/neg_dup_field.meme" with src7
+    define r7: VerifyResult as verify_file("tests/tmp/neg_dup_field.meme")
+    assert length of r7.errors == 1
+    assert r7.errors[0].line == 3
+    assert r7.errors[0].message == "duplicate field id in record Item"
+    delete file "tests/tmp/neg_dup_field.meme"
+
+test unknown_parameter_type_error:
+    create directory "tests/tmp"
+    define src8: String as "function process(x: NonExistentType) -> Void:\n    print x\n"
+    write file "tests/tmp/neg_unknown_param.meme" with src8
+    define r8: VerifyResult as verify_file("tests/tmp/neg_unknown_param.meme")
+    assert length of r8.errors == 1
+    assert r8.errors[0].line == 1
+    assert r8.errors[0].message == "unknown parameter type NonExistentType in function process"
+    delete file "tests/tmp/neg_unknown_param.meme"

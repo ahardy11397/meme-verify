@@ -1,0 +1,20 @@
+# 04_edge_cases_test.meme - Empty file and opaque-only nodes edge cases
+use ../../ast
+use ../../checker
+
+test empty_file_check:
+    create directory "tests/tmp"
+    write file "tests/tmp/empty.meme" with ""
+    define r_empty: VerifyResult as verify_file("tests/tmp/empty.meme")
+    assert length of r_empty.errors == 0
+    assert r_empty.statements_checked == 0
+    delete file "tests/tmp/empty.meme"
+
+test opaque_only_nodes_check:
+    create directory "tests/tmp"
+    define opaque_content: String as "some arbitrary non_structured phrase one\nanother opaque phrase two\n"
+    write file "tests/tmp/opaque_only.meme" with opaque_content
+    define r_op: VerifyResult as verify_file("tests/tmp/opaque_only.meme")
+    assert length of r_op.errors == 0
+    assert r_op.statements_checked == 0
+    delete file "tests/tmp/opaque_only.meme"

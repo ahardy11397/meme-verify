@@ -1,0 +1,43 @@
+# 01_oracle_test.meme - Oracle tests on real advanced examples
+use ../../ast
+use ../../checker
+
+test oracle_advanced_examples:
+    create directory "tests/tmp"
+
+    define s538: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/538_recursive_optional.meme"
+    write file "tests/tmp/538_recursive_optional.meme" with s538
+    define r538: VerifyResult as verify_file("tests/tmp/538_recursive_optional.meme")
+    assert length of r538.errors == 0
+    assert r538.statements_checked > 0
+
+    define s541: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/541_sha256.meme"
+    write file "tests/tmp/541_sha256.meme" with s541
+    define r541: VerifyResult as verify_file("tests/tmp/541_sha256.meme")
+    assert length of r541.errors == 0
+    assert r541.statements_checked > 0
+
+    define s512: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/512_cli_argument_router.meme"
+    write file "tests/tmp/512_cli_argument_router.meme" with s512
+    define r512: VerifyResult as verify_file("tests/tmp/512_cli_argument_router.meme")
+    assert length of r512.errors == 0
+    assert r512.statements_checked > 0
+
+    define s511: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/511_exit_code_gate.meme"
+    write file "tests/tmp/511_exit_code_gate.meme" with s511
+    define r511: VerifyResult as verify_file("tests/tmp/511_exit_code_gate.meme")
+    assert length of r511.errors == 0
+    assert r511.statements_checked > 0
+
+    define s525: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/525_assert_statement.meme"
+    write file "tests/tmp/525_assert_statement.meme" with s525
+    define r525: VerifyResult as verify_file("tests/tmp/525_assert_statement.meme")
+    assert length of r525.errors == 0
+    assert r525.statements_checked > 0
+
+    # Clean up fixtures in tests/tmp
+    delete file "tests/tmp/538_recursive_optional.meme"
+    delete file "tests/tmp/541_sha256.meme"
+    delete file "tests/tmp/512_cli_argument_router.meme"
+    delete file "tests/tmp/511_exit_code_gate.meme"
+    delete file "tests/tmp/525_assert_statement.meme"

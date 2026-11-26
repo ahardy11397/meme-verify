@@ -1,0 +1,41 @@
+# main.meme - CLI entry point for meme-verify
+use ast
+use stmt
+use checker
+
+function print_usage() -> Void:
+    print "Usage: verify <file.meme> [more.meme ...]"
+
+if argument count < 2:
+    call print_usage()
+    exit with code 1
+
+define cmd: String as argument 1
+if cmd != "verify":
+    call print_usage()
+    exit with code 1
+
+if argument count < 3:
+    call print_usage()
+    exit with code 1
+
+define any_errors: Bool as false
+define num_files: Int as argument count
+
+for i from 2 to num_files - 1:
+    define file_path: String as argument i
+    define res: VerifyResult as verify_file(file_path)
+    define num_errs: Int as length of res.errors
+    if num_errs == 0:
+        define msg: String as file_path + ": OK (" + text of res.statements_checked + " statements checked)"
+        print msg
+    else:
+        set any_errors to true
+        for each err in res.errors:
+            define err_msg: String as file_path + ": line " + text of err.line + ": " + err.message
+            print err_msg
+
+if any_errors:
+    exit with code 1
+else:
+    exit with code 0
