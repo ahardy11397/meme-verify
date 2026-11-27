@@ -1,0 +1,139 @@
+# 06_flow_refinements_test.meme - Return-path and flow shape refinement tests
+use ../../ast
+use ../../checker
+
+test return_path_non_void_missing_return:
+    create directory "tests/tmp"
+    define src1: String as "function calc() -> Int:\n    define x: Int as 10\n"
+    write file "tests/tmp/rp_missing.meme" with src1
+    define r1: VerifyResult as verify_file("tests/tmp/rp_missing.meme")
+    assert length of r1.errors == 1
+    assert r1.errors[0].line == 1
+    assert r1.errors[0].message == "Function calc has return type Int but does not return on all control paths"
+    delete file "tests/tmp/rp_missing.meme"
+
+test return_path_if_without_else:
+    create directory "tests/tmp"
+    define src2: String as "function check(b: Bool) -> Int:\n    if b:\n        return 1\n"
+    write file "tests/tmp/rp_if_no_else.meme" with src2
+    define r2: VerifyResult as verify_file("tests/tmp/rp_if_no_else.meme")
+    assert length of r2.errors == 1
+    assert r2.errors[0].line == 1
+    assert r2.errors[0].message == "Function check has return type Int but does not return on all control paths"
+    delete file "tests/tmp/rp_if_no_else.meme"
+
+test return_path_if_with_else_accepted:
+    create directory "tests/tmp"
+    define src3: String as "function check(b: Bool) -> Int:\n    if b:\n        return 1\n    else:\n        return 2\n"
+    write file "tests/tmp/rp_if_else.meme" with src3
+    define r3: VerifyResult as verify_file("tests/tmp/rp_if_else.meme")
+    assert length of r3.errors == 0
+    delete file "tests/tmp/rp_if_else.meme"
+
+test return_path_exit_accepted:
+    create directory "tests/tmp"
+    define src4: String as "function terminate() -> Int:\n    exit with code 1\n"
+    write file "tests/tmp/rp_exit.meme" with src4
+    define r4: VerifyResult as verify_file("tests/tmp/rp_exit.meme")
+    assert length of r4.errors == 0
+    delete file "tests/tmp/rp_exit.meme"
+
+test void_function_bare_return_accepted:
+    create directory "tests/tmp"
+    define src5: String as "function do_work() -> Void:\n    return\n"
+    write file "tests/tmp/rp_void_bare.meme" with src5
+    define r5: VerifyResult as verify_file("tests/tmp/rp_void_bare.meme")
+    assert length of r5.errors == 0
+    delete file "tests/tmp/rp_void_bare.meme"
+
+test void_function_no_return_accepted:
+    create directory "tests/tmp"
+    define src6: String as "function do_work() -> Void:\n    define x: Int as 1\n"
+    write file "tests/tmp/rp_void_none.meme" with src6
+    define r6: VerifyResult as verify_file("tests/tmp/rp_void_none.meme")
+    assert length of r6.errors == 0
+    delete file "tests/tmp/rp_void_none.meme"
+
+test void_function_return_val_rejected:
+    create directory "tests/tmp"
+    define src7: String as "function do_work() -> Void:\n    return 42\n"
+    write file "tests/tmp/rp_void_val.meme" with src7
+    define r7: VerifyResult as verify_file("tests/tmp/rp_void_val.meme")
+    assert length of r7.errors == 1
+    assert r7.errors[0].line == 2
+    assert r7.errors[0].message == "Void function cannot return a value"
+    delete file "tests/tmp/rp_void_val.meme"
+
+test non_void_bare_return_rejected:
+    create directory "tests/tmp"
+    define src8: String as "function calc() -> Int:\n    return\n"
+    write file "tests/tmp/rp_non_void_bare.meme" with src8
+    define r8: VerifyResult as verify_file("tests/tmp/rp_non_void_bare.meme")
+    assert length of r8.errors == 1
+    assert r8.errors[0].line == 2
+    assert r8.errors[0].message == "function expects return value of type Int"
+    delete file "tests/tmp/rp_non_void_bare.meme"
+
+test map_iteration_yields_key_type:
+    create directory "tests/tmp"
+    define src_ok: String as "define m: Map<String, Int> as {\"a\": 1}\nfor each k in m:\n    define s: String as k\n"
+    write file "tests/tmp/map_ok.meme" with src_ok
+    define r_ok: VerifyResult as verify_file("tests/tmp/map_ok.meme")
+    assert length of r_ok.errors == 0
+    delete file "tests/tmp/map_ok.meme"
+
+    define src_bad: String as "define m: Map<String, Int> as {\"a\": 1}\nfor each k in m:\n    define s: Int as k\n"
+    write file "tests/tmp/map_bad.meme" with src_bad
+    define r_bad: VerifyResult as verify_file("tests/tmp/map_bad.meme")
+    assert length of r_bad.errors == 1
+    assert r_bad.errors[0].line == 3
+    assert r_bad.errors[0].message == "type mismatch: variable s declared as Int but initialized with String"
+    delete file "tests/tmp/map_bad.meme"
+
+test add_set_type_mismatch:
+    create directory "tests/tmp"
+    define src9: String as "define s: Set<Int> as empty Set<Int>\nadd \"bad\" to s\n"
+    write file "tests/tmp/add_set_bad.meme" with src9
+    define r9: VerifyResult as verify_file("tests/tmp/add_set_bad.meme")
+    assert length of r9.errors == 1
+    assert r9.errors[0].line == 2
+    assert r9.errors[0].message == "Set add expected element of type Int, got String"
+    delete file "tests/tmp/add_set_bad.meme"
+
+test add_list_type_mismatch:
+    create directory "tests/tmp"
+    define src10: String as "define lst: List<Int> as [1, 2]\nadd \"bad\" to lst\n"
+    write file "tests/tmp/add_list_bad.meme" with src10
+    define r10: VerifyResult as verify_file("tests/tmp/add_list_bad.meme")
+    assert length of r10.errors == 1
+    assert r10.errors[0].line == 2
+    assert r10.errors[0].message == "cannot append String to List<Int>"
+    delete file "tests/tmp/add_list_bad.meme"
+
+test remove_set_type_mismatch:
+    create directory "tests/tmp"
+    define src11: String as "define s: Set<Int> as empty Set<Int>\nremove \"bad\" from s\n"
+    write file "tests/tmp/remove_set_bad.meme" with src11
+    define r11: VerifyResult as verify_file("tests/tmp/remove_set_bad.meme")
+    assert length of r11.errors == 1
+    assert r11.errors[0].line == 2
+    assert r11.errors[0].message == "Set remove expected element of type Int, got String"
+    delete file "tests/tmp/remove_set_bad.meme"
+
+test exit_with_code_type_mismatch:
+    create directory "tests/tmp"
+    define src12: String as "exit with code \"bad\"\n"
+    write file "tests/tmp/exit_bad.meme" with src12
+    define r12: VerifyResult as verify_file("tests/tmp/exit_bad.meme")
+    assert length of r12.errors == 1
+    assert r12.errors[0].line == 1
+    assert r12.errors[0].message == "exit code must be Int, got String"
+    delete file "tests/tmp/exit_bad.meme"
+
+test print_error_freeform:
+    create directory "tests/tmp"
+    define src13: String as "print error \"fail\", 123, true\n"
+    write file "tests/tmp/print_err_ok.meme" with src13
+    define r13: VerifyResult as verify_file("tests/tmp/print_err_ok.meme")
+    assert length of r13.errors == 0
+    delete file "tests/tmp/print_err_ok.meme"

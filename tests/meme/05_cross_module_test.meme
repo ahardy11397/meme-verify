@@ -1,0 +1,121 @@
+# 05_cross_module_test.meme - Cross-module import, multi-file resolution, and cycle tests
+use ../../ast
+use ../../checker
+
+test multi_module_521_ok:
+    create directory "tests/tmp/521"
+    define s_math: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/math_ops.meme"
+    write file "tests/tmp/521/math_ops.meme" with s_math
+
+    define s_geom: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/geometry.meme"
+    write file "tests/tmp/521/geometry.meme" with s_geom
+
+    define s_main: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/main.meme"
+    write file "tests/tmp/521/main.meme" with s_main
+
+    define r_main: VerifyResult as verify_file("tests/tmp/521/main.meme")
+    assert length of r_main.errors == 0
+    assert r_main.statements_checked > 0
+
+    define r_geom: VerifyResult as verify_file("tests/tmp/521/geometry.meme")
+    assert length of r_geom.errors == 0
+    assert r_geom.statements_checked > 0
+
+    define r_math: VerifyResult as verify_file("tests/tmp/521/math_ops.meme")
+    assert length of r_math.errors == 0
+    assert r_math.statements_checked > 0
+
+    delete file "tests/tmp/521/main.meme"
+    delete file "tests/tmp/521/geometry.meme"
+    delete file "tests/tmp/521/math_ops.meme"
+
+test corrupted_import_arity_error:
+    create directory "tests/tmp/521_corrupt"
+    define s_math: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/math_ops.meme"
+    write file "tests/tmp/521_corrupt/math_ops.meme" with s_math
+
+    define s_geom: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/geometry.meme"
+    write file "tests/tmp/521_corrupt/geometry.meme" with s_geom
+
+    define bad_arity_src: String as "use geometry\ndefine pt as make_point(3)\n"
+    write file "tests/tmp/521_corrupt/bad_arity.meme" with bad_arity_src
+
+    define r: VerifyResult as verify_file("tests/tmp/521_corrupt/bad_arity.meme")
+    assert length of r.errors == 1
+    assert r.errors[0].line == 2
+    assert r.errors[0].message == "function make_point expects 2 arguments, got 1"
+
+    delete file "tests/tmp/521_corrupt/bad_arity.meme"
+    delete file "tests/tmp/521_corrupt/geometry.meme"
+    delete file "tests/tmp/521_corrupt/math_ops.meme"
+
+test corrupted_import_arg_type_error:
+    create directory "tests/tmp/521_corrupt"
+    define s_math: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/math_ops.meme"
+    write file "tests/tmp/521_corrupt/math_ops.meme" with s_math
+
+    define s_geom: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/geometry.meme"
+    write file "tests/tmp/521_corrupt/geometry.meme" with s_geom
+
+    define bad_arg_src: String as "use geometry\ndefine pt as make_point(3, \"four\")\n"
+    write file "tests/tmp/521_corrupt/bad_arg.meme" with bad_arg_src
+
+    define r: VerifyResult as verify_file("tests/tmp/521_corrupt/bad_arg.meme")
+    assert length of r.errors == 1
+    assert r.errors[0].line == 2
+    assert r.errors[0].message == "argument 2 to function make_point expects Int, got String"
+
+    delete file "tests/tmp/521_corrupt/bad_arg.meme"
+    delete file "tests/tmp/521_corrupt/geometry.meme"
+    delete file "tests/tmp/521_corrupt/math_ops.meme"
+
+test corrupted_import_unknown_record_error:
+    create directory "tests/tmp/521_corrupt"
+    define s_math: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/math_ops.meme"
+    write file "tests/tmp/521_corrupt/math_ops.meme" with s_math
+
+    define s_geom: String as read string from file "/mnt/ssd/projects/meme/examples/advanced/521_modules/geometry.meme"
+    write file "tests/tmp/521_corrupt/geometry.meme" with s_geom
+
+    define bad_rec_src: String as "use geometry\nfunction process(pt: NonExistentRecord) -> Void:\n    return\n"
+    write file "tests/tmp/521_corrupt/bad_rec.meme" with bad_rec_src
+
+    define r: VerifyResult as verify_file("tests/tmp/521_corrupt/bad_rec.meme")
+    assert length of r.errors == 1
+    assert r.errors[0].line == 2
+    assert r.errors[0].message == "unknown parameter type NonExistentRecord in function process"
+
+    delete file "tests/tmp/521_corrupt/bad_rec.meme"
+    delete file "tests/tmp/521_corrupt/geometry.meme"
+    delete file "tests/tmp/521_corrupt/math_ops.meme"
+
+test missing_module_error:
+    create directory "tests/tmp"
+    define missing_src: String as "use nonexistent_mod\nprint 1\n"
+    write file "tests/tmp/test_missing.meme" with missing_src
+
+    define r: VerifyResult as verify_file("tests/tmp/test_missing.meme")
+    assert length of r.errors == 1
+    assert r.errors[0].line == 1
+    assert r.errors[0].message == "Module file not found: tests/tmp/nonexistent_mod.meme"
+
+    delete file "tests/tmp/test_missing.meme"
+
+test circular_import_error:
+    create directory "tests/tmp/cycle"
+    define src_a: String as "use cycle_b\nfunction fa() -> Void:\n    return\n"
+    define src_b: String as "use cycle_a\nfunction fb() -> Void:\n    return\n"
+    define src_main: String as "use cycle_a\nprint 1\n"
+
+    write file "tests/tmp/cycle/cycle_a.meme" with src_a
+    write file "tests/tmp/cycle/cycle_b.meme" with src_b
+    write file "tests/tmp/cycle/cycle_main.meme" with src_main
+
+    define r: VerifyResult as verify_file("tests/tmp/cycle/cycle_main.meme")
+    assert length of r.errors == 1
+    assert r.errors[0].line == 1
+    assert r.errors[0].message == "Circular import detected: cycle_a -> cycle_b -> cycle_a"
+
+    delete file "tests/tmp/cycle/cycle_main.meme"
+    delete file "tests/tmp/cycle/cycle_a.meme"
+    delete file "tests/tmp/cycle/cycle_b.meme"

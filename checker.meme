@@ -38,6 +38,13 @@ record VerifyResult:
     statements_checked: Int
     errors: List<TypeError>
 
+record ModuleExports:
+    module_name: String
+    module_path: String
+    records: List<RecordDef>
+    functions: List<FnDef>
+    errors: List<TypeError>
+
 function is_base_type(t: String) -> Bool:
     if t == "Int" or t == "Float" or t == "String" or t == "Bool":
         return true
@@ -597,6 +604,31 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
 
     return ok_infer("unknown")
 
+function block_returns_on_all_paths(stmts: List<Node>) -> Bool:
+    for each s in stmts:
+        if stmt_returns_on_all_paths(s):
+            return true
+    return false
+
+function stmt_returns_on_all_paths(s: Node) -> Bool:
+    if s.kind == "return":
+        return true
+    if s.kind == "exit":
+        return true
+    if s.kind == "if":
+        define num_b: Int as length of s.children
+        if num_b == 0:
+            return false
+        define last_b: Node as s.children[num_b - 1]
+        if last_b.value != "else":
+            return false
+        for each b in s.children:
+            if b.kind == "branch":
+                if not block_returns_on_all_paths(b.children):
+                    return false
+        return true
+    return false
+
 function check_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<RecordDef>, functions: List<FnDef>, current_depth: Int, enclosing_ret: String, in_loop: Bool) -> CheckStmtResult:
     define skind: String as stmt.kind
     define errs: List<TypeError> as empty List<TypeError>
@@ -689,7 +721,12 @@ function check_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<RecordDe
                     append TypeError(line=stmt.line, message="cannot assign " + val_t + " to variable " + var_name + " of type " + expected_t) to errs
 
     else if skind == "add":
-        define target_str: String as stmt.value
+        define raw_target: String as stmt.value
+        define target_str: String as raw_target
+        if target_str starts with "set ":
+            define s_len: Int as length of string target_str
+            if s_len > 4:
+                set target_str to trim (slice target_str from 4 to s_len)
         define val_t: String as "unknown"
         if stmt.child is not nothing:
             define a_res: InferResult as infer_expr(value of stmt.child, symbols, records, functions)
@@ -705,21 +742,43 @@ function check_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<RecordDe
                 define elem_t: String as element_type_of(tgt_t)
                 if not types_compatible(elem_t, val_t) and val_t != "unknown":
                     append TypeError(line=stmt.line, message="cannot append " + val_t + " to " + tgt_t) to errs
+            else if tgt_t starts with "Set<":
+                define elem_t: String as element_type_of(tgt_t)
+                if not types_compatible(elem_t, val_t) and val_t != "unknown":
+                    append TypeError(line=stmt.line, message="Set add expected element of type " + elem_t + ", got " + val_t) to errs
             else if is_numeric(tgt_t):
                 if not types_compatible(tgt_t, val_t) and val_t != "unknown":
                     append TypeError(line=stmt.line, message="compound add requires " + tgt_t + ", got " + val_t) to errs
             else:
-                append TypeError(line=stmt.line, message="add target must be List or numeric, got " + tgt_t) to errs
+                append TypeError(line=stmt.line, message="add target must be List, Set, or numeric, got " + tgt_t) to errs
 
     else if skind == "remove":
-        define target_str: String as stmt.value
+        define raw_target: String as stmt.value
+        define target_str: String as raw_target
+        if target_str starts with "set ":
+            define s_len: Int as length of string target_str
+            if s_len > 4:
+                set target_str to trim (slice target_str from 4 to s_len)
+        define val_t: String as "unknown"
+        if stmt.child is not nothing:
+            define r_res: InferResult as infer_expr(value of stmt.child, symbols, records, functions)
+            for each e in r_res.errors:
+                append e to errs
+            set val_t to r_res.inferred_type
         define v_opt: Optional<String> as lookup_symbol(symbols, target_str)
         if v_opt is nothing:
             append TypeError(line=stmt.line, message="unknown name " + target_str) to errs
         else:
             define tgt_t: String as value of v_opt
-            if not (tgt_t starts with "List<"):
-                append TypeError(line=stmt.line, message="remove requires a List variable, got " + tgt_t) to errs
+            if tgt_t starts with "List<":
+                if val_t != "Int" and val_t != "unknown":
+                    append TypeError(line=stmt.line, message="list remove index must be Int, got " + val_t) to errs
+            else if tgt_t starts with "Set<":
+                define elem_t: String as element_type_of(tgt_t)
+                if not types_compatible(elem_t, val_t) and val_t != "unknown":
+                    append TypeError(line=stmt.line, message="Set remove expected element of type " + elem_t + ", got " + val_t) to errs
+            else:
+                append TypeError(line=stmt.line, message="remove requires a List or Set variable, got " + tgt_t) to errs
 
     else if skind == "return":
         if length of string enclosing_ret == 0:
@@ -880,6 +939,13 @@ function check_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<RecordDe
                 set fn_symbols to sub_res.new_symbols
                 for each e in sub_res.errors:
                     append e to errs
+            if fn.ret_type != "Void":
+                if not block_returns_on_all_paths(stmt.children):
+                    append TypeError(line=stmt.line, message="Function " + fn_name + " has return type " + fn.ret_type + " but does not return on all control paths") to errs
+
+    else if skind == "use":
+        if current_depth > 0 or length of string enclosing_ret > 0 or in_loop:
+            append TypeError(line=stmt.line, message="use statement is only allowed at the top level") to errs
 
     else if skind == "test":
         define test_symbols: List<VarSymbol> as symbols
@@ -891,15 +957,209 @@ function check_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<RecordDe
 
     return CheckStmtResult(new_symbols=out_symbols, errors=errs)
 
-function check_file_ast(root: Node, path: String) -> VerifyResult:
+function get_parent_dir(path: String) -> String:
+    define path_len: Int as length of string path
+    if path_len == 0:
+        return "."
+    define last_slash: Int as -1
+    for i from 0 to path_len - 1:
+        if char at i of path == "/":
+            set last_slash to i
+    if last_slash == -1:
+        return "."
+    if last_slash == 0:
+        return "/"
+    return slice path from 0 to last_slash
+
+function get_file_stem(path: String) -> String:
+    define path_len: Int as length of string path
+    if path_len == 0:
+        return "main"
+    define last_slash: Int as -1
+    for i from 0 to path_len - 1:
+        if char at i of path == "/":
+            set last_slash to i
+    define filename: String as path
+    if last_slash != -1:
+        set filename to slice path from last_slash + 1 to path_len
+    define fn_len: Int as length of string filename
+    if filename ends with ".meme" and fn_len > 5:
+        return slice filename from 0 to fn_len - 5
+    return filename
+
+function normalize_file_path(path: String) -> String:
+    define is_abs: Bool as path starts with "/"
+    define parts: List<String> as split path by "/"
+    define stack: List<String> as ["__ROOT__"]
+    for each p in parts:
+        if p == "" or p == ".":
+            continue
+        if p == "..":
+            define s_len: Int as length of stack
+            if s_len > 1 and stack[s_len - 1] != "..":
+                define new_stack: List<String> as empty List<String>
+                for i from 0 to s_len - 2:
+                    append stack[i] to new_stack
+                set stack to new_stack
+            else:
+                append p to stack
+        else:
+            append p to stack
+    define out_parts: List<String> as empty List<String>
+    for each item in stack:
+        if item != "__ROOT__":
+            append item to out_parts
+    define joined: String as join out_parts with "/"
+    if is_abs:
+        return "/" + joined
+    if length of string joined == 0:
+        return "."
+    return joined
+
+function resolve_module_path(base_dir: String, mod_name: String) -> String:
+    define clean_mod: String as ""
+    for i from 0 to length of string mod_name - 1:
+        define ch: String as char at i of mod_name
+        if ch != " ":
+            set clean_mod to clean_mod + ch
+    define raw: String as ""
+    if base_dir == "." or length of string base_dir == 0:
+        set raw to clean_mod + ".meme"
+    else if base_dir == "/":
+        set raw to "/" + clean_mod + ".meme"
+    else:
+        set raw to base_dir + "/" + clean_mod + ".meme"
+    return normalize_file_path(raw)
+
+function load_module(mod_name: String, base_dir: String, call_stack: List<String>, stack_names: List<String>, use_line: Int, cache: List<ModuleExports>) -> ModuleExports:
+    define mod_path: String as resolve_module_path(base_dir, mod_name)
+    define empty_recs: List<RecordDef> as empty List<RecordDef>
+    define empty_fns: List<FnDef> as empty List<FnDef>
+    define errs: List<TypeError> as empty List<TypeError>
+
+    # 1. Check cache
+    for each cached in cache:
+        if cached.module_path == mod_path:
+            return cached
+
+    # 2. Check for circular import in call_stack
+    define stack_len: Int as length of call_stack
+    define cycle_idx: Int as -1
+    for i from 0 to stack_len - 1:
+        if call_stack[i] == mod_path or stack_names[i] == mod_name:
+            set cycle_idx to i
+            break
+    if cycle_idx != -1:
+        define cycle_str: String as ""
+        for i from cycle_idx to stack_len - 1:
+            set cycle_str to cycle_str + stack_names[i] + " -> "
+        set cycle_str to cycle_str + mod_name
+        append TypeError(line=use_line, message="Circular import detected: " + cycle_str) to errs
+        return ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+
+    # 3. Check if file exists / read content
+    define content_opt: Optional<String> as read string from file mod_path or else nothing
+    if content_opt is nothing:
+        append TypeError(line=use_line, message="Module file not found: " + mod_path) to errs
+        return ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+
+    # 4. Parse module file
+    define content: String as value of content_opt
+    define node_opt: Optional<Node> as parse_source(content)
+    if node_opt is nothing:
+        append TypeError(line=use_line, message="failed to parse module file: " + mod_path) to errs
+        return ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+
+    define root: Node as value of node_opt
+
+    # 5. Check allowed top-level statement kinds
+    for each stmt in root.children:
+        if stmt.kind != "use" and stmt.kind != "record" and stmt.kind != "function" and stmt.kind != "comment" and stmt.kind != "opaque":
+            append TypeError(line=stmt.line, message="Module " + mod_name + " may only contain functions, records, and use statements, found " + stmt.kind) to errs
+
+    # 6. Push onto call_stack & stack_names
+    define next_stack: List<String> as empty List<String>
+    for each s in call_stack:
+        append s to next_stack
+    append mod_path to next_stack
+
+    define next_names: List<String> as empty List<String>
+    for each n in stack_names:
+        append n to next_names
+    append mod_name to next_names
+
+    # 7. Verify the module file
+    define v_res: VerifyResult as check_file_ast_scoped(root, mod_path, next_stack, next_names, cache)
+    for each e in v_res.errors:
+        append e to errs
+
+    # 8. Extract the module's own exported records and functions from root
+    define mod_records: List<RecordDef> as empty List<RecordDef>
+    define mod_functions: List<FnDef> as empty List<FnDef>
+
+    for each stmt in root.children:
+        if stmt.kind == "record":
+            define rec_name: String as stmt.value
+            define field_defs: List<FieldDef> as empty List<FieldDef>
+            for each f_node in stmt.children:
+                if f_node.kind == "field":
+                    define ftype: String as "unknown"
+                    if f_node.child is not nothing:
+                        define type_node: Node as value of f_node.child
+                        set ftype to type_node.value
+                    append FieldDef(name=f_node.value, field_type=ftype) to field_defs
+            append RecordDef(name=rec_name, fields=field_defs) to mod_records
+        else if stmt.kind == "function":
+            define fn_name: String as stmt.value
+            define p_names: List<String> as empty List<String>
+            define p_types: List<String> as empty List<String>
+            define ret_type: String as "Void"
+            if stmt.child is not nothing:
+                define sig_node: Node as value of stmt.child
+                if sig_node.value starts with "-> ":
+                    define sig_len: Int as length of string sig_node.value
+                    if sig_len > 3:
+                        set ret_type to trim (slice sig_node.value from 3 to sig_len)
+                for each p in sig_node.children:
+                    if p.kind == "param":
+                        define ptype: String as "unknown"
+                        if p.child is not nothing:
+                            define tn: Node as value of p.child
+                            set ptype to tn.value
+                        append p.value to p_names
+                        append ptype to p_types
+            append FnDef(name=fn_name, param_names=p_names, param_types=p_types, ret_type=ret_type) to mod_functions
+
+    define result: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=mod_records, functions=mod_functions, errors=errs)
+    append result to cache
+    return result
+
+function check_file_ast_scoped(root: Node, path: String, call_stack: List<String>, stack_names: List<String>, cache: List<ModuleExports>) -> VerifyResult:
     define records: List<RecordDef> as empty List<RecordDef>
     define functions: List<FnDef> as empty List<FnDef>
     define all_errors: List<TypeError> as empty List<TypeError>
     define checked_count: Int as 0
+    define base_dir: String as get_parent_dir(path)
 
-    # Pass 1: Collect records in declare order, and register function signatures
+    # Pass 1: Process `use` statements, collect records in declare order, and register function signatures
     for each stmt in root.children:
-        if stmt.kind == "record":
+        if stmt.kind == "use":
+            define mod_name: String as stmt.value
+            define mod_res: ModuleExports as load_module(mod_name, base_dir, call_stack, stack_names, stmt.line, cache)
+            for each e in mod_res.errors:
+                append e to all_errors
+            for each r in mod_res.records:
+                if has_record(records, r.name):
+                    append TypeError(line=stmt.line, message="duplicate record definition " + r.name) to all_errors
+                else:
+                    append r to records
+            for each f in mod_res.functions:
+                if has_function(functions, f.name):
+                    append TypeError(line=stmt.line, message="duplicate function " + f.name) to all_errors
+                else:
+                    append f to functions
+
+        else if stmt.kind == "record":
             define rec_name: String as stmt.value
             if has_record(records, rec_name):
                 append TypeError(line=stmt.line, message="duplicate record definition " + rec_name) to all_errors
@@ -974,6 +1234,15 @@ function check_file_ast(root: Node, path: String) -> VerifyResult:
             append e to all_errors
 
     return VerifyResult(path=path, statements_checked=checked_count, errors=all_errors)
+
+function check_file_ast(root: Node, path: String) -> VerifyResult:
+    define root_stem: String as get_file_stem(path)
+    define call_stack: List<String> as empty List<String>
+    define stack_names: List<String> as empty List<String>
+    append path to call_stack
+    append root_stem to stack_names
+    define cache: List<ModuleExports> as empty List<ModuleExports>
+    return check_file_ast_scoped(root, path, call_stack, stack_names, cache)
 
 function verify_source(source: String, path: String) -> VerifyResult:
     define node_opt: Optional<Node> as parse_source(source)
