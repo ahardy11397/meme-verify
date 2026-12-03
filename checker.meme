@@ -45,6 +45,14 @@ record ModuleExports:
     functions: List<FnDef>
     errors: List<TypeError>
 
+record LoadModuleResult:
+    exports: ModuleExports
+    cache: List<ModuleExports>
+
+record ScopedVerifyResult:
+    result: VerifyResult
+    cache: List<ModuleExports>
+
 function is_base_type(t: String) -> Bool:
     if t == "Int" or t == "Float" or t == "String" or t == "Bool":
         return true
@@ -214,7 +222,9 @@ function err_infer(t: String, line: Int, msg: String) -> InferResult:
     append TypeError(line=line, message=msg) to errs
     return InferResult(inferred_type=t, errors=errs)
 
-function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDef>, functions: List<FnDef>) -> InferResult:
+function infer_expr_depth(expr: Node, symbols: List<VarSymbol>, records: List<RecordDef>, functions: List<FnDef>, depth: Int) -> InferResult:
+    if depth > 128:
+        return err_infer("unknown", expr.line, "max expression depth exceeded")
     define ekind: String as expr.kind
     if ekind == "int":
         return ok_infer("Int")
@@ -242,12 +252,12 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         define num_elements: Int as length of expr.children
         if num_elements == 0:
             return InferResult(inferred_type="List<unknown>", errors=empty_errs)
-        define first_res: InferResult as infer_expr(expr.children[0], symbols, records, functions)
+        define first_res: InferResult as infer_expr_depth(expr.children[0], symbols, records, functions, depth + 1)
         for each e in first_res.errors:
             append e to empty_errs
         define elem_t: String as first_res.inferred_type
         for i from 1 to num_elements - 1:
-            define child_res: InferResult as infer_expr(expr.children[i], symbols, records, functions)
+            define child_res: InferResult as infer_expr_depth(expr.children[i], symbols, records, functions, depth + 1)
             for each e in child_res.errors:
                 append e to empty_errs
             define t: String as child_res.inferred_type
@@ -282,7 +292,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
             else:
                 define expected_ft: String as value of ft_opt
                 if field_init.child is not nothing:
-                    define f_res: InferResult as infer_expr(value of field_init.child, symbols, records, functions)
+                    define f_res: InferResult as infer_expr_depth(value of field_init.child, symbols, records, functions, depth + 1)
                     for each e in f_res.errors:
                         append e to errs
                     if not types_compatible(expected_ft, f_res.inferred_type) and f_res.inferred_type != "unknown":
@@ -301,7 +311,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         define fname: String as expr.value
         if expr.child is nothing:
             return ok_infer("unknown")
-        define target_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+        define target_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
         define errs: List<TypeError> as target_res.errors
         define target_t: String as target_res.inferred_type
         if target_t == "unknown":
@@ -320,8 +330,8 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
     if ekind == "index":
         if expr.child is nothing or length of expr.children == 0:
             return ok_infer("unknown")
-        define target_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
-        define idx_res: InferResult as infer_expr(expr.children[0], symbols, records, functions)
+        define target_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
+        define idx_res: InferResult as infer_expr_depth(expr.children[0], symbols, records, functions, depth + 1)
         define errs: List<TypeError> as target_res.errors
         for each e in idx_res.errors:
             append e to errs
@@ -357,7 +367,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
             append TypeError(line=expr.line, message="function " + fn_name + " expects " + text of num_params + " arguments, got " + text of num_args) to errs
             return InferResult(inferred_type=fn.ret_type, errors=errs)
         for i from 0 to num_args - 1:
-            define arg_res: InferResult as infer_expr(expr.children[i], symbols, records, functions)
+            define arg_res: InferResult as infer_expr_depth(expr.children[i], symbols, records, functions, depth + 1)
             for each e in arg_res.errors:
                 append e to errs
             define exp_t: String as fn.param_types[i]
@@ -368,7 +378,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
     if ekind == "unary_op":
         if expr.child is nothing:
             return ok_infer("unknown")
-        define op_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+        define op_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
         define errs: List<TypeError> as op_res.errors
         define op_t: String as op_res.inferred_type
         if expr.value == "not":
@@ -384,13 +394,13 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
     if ekind == "optional":
         if expr.child is nothing:
             return ok_infer("Optional<unknown>")
-        define inner_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+        define inner_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
         return InferResult(inferred_type="Optional<" + inner_res.inferred_type + ">", errors=inner_res.errors)
 
     if ekind == "value_of":
         if expr.child is nothing:
             return ok_infer("unknown")
-        define inner_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+        define inner_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
         define errs: List<TypeError> as inner_res.errors
         define inner_t: String as inner_res.inferred_type
         if not (inner_t starts with "Optional<") and inner_t != "unknown":
@@ -401,7 +411,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
     if ekind == "text_of":
         if expr.child is nothing:
             return ok_infer("String")
-        define inner_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+        define inner_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
         define errs: List<TypeError> as inner_res.errors
         if inner_res.inferred_type != "Int" and inner_res.inferred_type != "unknown":
             append TypeError(line=expr.line, message="text of requires Int operand, got " + inner_res.inferred_type) to errs
@@ -410,7 +420,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
     if ekind == "is_digit" or ekind == "is_letter" or ekind == "is_upper" or ekind == "is_lower":
         if expr.child is nothing:
             return ok_infer("Bool")
-        define inner_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+        define inner_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
         define errs: List<TypeError> as inner_res.errors
         if inner_res.inferred_type != "String" and inner_res.inferred_type != "unknown":
             append TypeError(line=expr.line, message=ekind + " requires String operand, got " + inner_res.inferred_type) to errs
@@ -419,7 +429,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
     if ekind == "comparison":
         if expr.child is nothing:
             return ok_infer("Bool")
-        define inner_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+        define inner_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
         define errs: List<TypeError> as inner_res.errors
         if not (inner_res.inferred_type starts with "Optional<") and inner_res.inferred_type != "unknown":
             append TypeError(line=expr.line, message=expr.value + " requires Optional operand, got " + inner_res.inferred_type) to errs
@@ -429,7 +439,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         if expr.value == "length":
             define errs: List<TypeError> as empty List<TypeError>
             if expr.child is not nothing:
-                define t_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+                define t_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
                 for each e in t_res.errors:
                     append e to errs
                 define t: String as t_res.inferred_type
@@ -439,7 +449,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         if expr.value == "sha256":
             define errs: List<TypeError> as empty List<TypeError>
             if expr.child is not nothing:
-                define t_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+                define t_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
                 for each e in t_res.errors:
                     append e to errs
                 define t: String as t_res.inferred_type
@@ -449,8 +459,8 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         if expr.value == "char_at":
             define errs: List<TypeError> as empty List<TypeError>
             if length of expr.children >= 2:
-                define i_res: InferResult as infer_expr(expr.children[0], symbols, records, functions)
-                define s_res: InferResult as infer_expr(expr.children[1], symbols, records, functions)
+                define i_res: InferResult as infer_expr_depth(expr.children[0], symbols, records, functions, depth + 1)
+                define s_res: InferResult as infer_expr_depth(expr.children[1], symbols, records, functions, depth + 1)
                 for each e in i_res.errors:
                     append e to errs
                 for each e in s_res.errors:
@@ -463,9 +473,9 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         if expr.value == "slice":
             define errs: List<TypeError> as empty List<TypeError>
             if length of expr.children >= 3:
-                define s_res: InferResult as infer_expr(expr.children[0], symbols, records, functions)
-                define f_res: InferResult as infer_expr(expr.children[1], symbols, records, functions)
-                define t_res: InferResult as infer_expr(expr.children[2], symbols, records, functions)
+                define s_res: InferResult as infer_expr_depth(expr.children[0], symbols, records, functions, depth + 1)
+                define f_res: InferResult as infer_expr_depth(expr.children[1], symbols, records, functions, depth + 1)
+                define t_res: InferResult as infer_expr_depth(expr.children[2], symbols, records, functions, depth + 1)
                 for each e in s_res.errors:
                     append e to errs
                 for each e in f_res.errors:
@@ -480,8 +490,8 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         if expr.value == "index_of":
             define errs: List<TypeError> as empty List<TypeError>
             if length of expr.children >= 2:
-                define sub_res: InferResult as infer_expr(expr.children[0], symbols, records, functions)
-                define str_res: InferResult as infer_expr(expr.children[1], symbols, records, functions)
+                define sub_res: InferResult as infer_expr_depth(expr.children[0], symbols, records, functions, depth + 1)
+                define str_res: InferResult as infer_expr_depth(expr.children[1], symbols, records, functions, depth + 1)
                 for each e in sub_res.errors:
                     append e to errs
                 for each e in str_res.errors:
@@ -496,7 +506,7 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         if expr.value == "argument":
             define errs: List<TypeError> as empty List<TypeError>
             if expr.child is not nothing:
-                define a_res: InferResult as infer_expr(value of expr.child, symbols, records, functions)
+                define a_res: InferResult as infer_expr_depth(value of expr.child, symbols, records, functions, depth + 1)
                 for each e in a_res.errors:
                     append e to errs
                 if a_res.inferred_type != "Int" and a_res.inferred_type != "unknown":
@@ -516,8 +526,8 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
     if ekind == "binary_op":
         if length of expr.children < 2:
             return ok_infer("unknown")
-        define left_res: InferResult as infer_expr(expr.children[0], symbols, records, functions)
-        define right_res: InferResult as infer_expr(expr.children[1], symbols, records, functions)
+        define left_res: InferResult as infer_expr_depth(expr.children[0], symbols, records, functions, depth + 1)
+        define right_res: InferResult as infer_expr_depth(expr.children[1], symbols, records, functions, depth + 1)
         define errs: List<TypeError> as left_res.errors
         for each e in right_res.errors:
             append e to errs
@@ -600,9 +610,14 @@ function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDe
         return InferResult(inferred_type="unknown", errors=errs)
 
     if ekind == "opaque":
+        if expr.value == "max expression depth exceeded" or expr.value == "max statement depth exceeded":
+            return err_infer("unknown", expr.line, expr.value)
         return ok_infer("unknown")
 
     return ok_infer("unknown")
+
+function infer_expr(expr: Node, symbols: List<VarSymbol>, records: List<RecordDef>, functions: List<FnDef>) -> InferResult:
+    return infer_expr_depth(expr, symbols, records, functions, 0)
 
 function block_returns_on_all_paths(stmts: List<Node>) -> Bool:
     for each s in stmts:
@@ -955,6 +970,10 @@ function check_stmt(stmt: Node, symbols: List<VarSymbol>, records: List<RecordDe
             for each e in sub_res.errors:
                 append e to errs
 
+    else if skind == "opaque":
+        if stmt.value == "max statement depth exceeded" or stmt.value == "max expression depth exceeded":
+            append TypeError(line=stmt.line, message=stmt.value) to errs
+
     return CheckStmtResult(new_symbols=out_symbols, errors=errs)
 
 function get_parent_dir(path: String) -> String:
@@ -1016,6 +1035,48 @@ function normalize_file_path(path: String) -> String:
         return "."
     return joined
 
+function is_valid_ident_segment(seg: String) -> Bool:
+    define n: Int as length of string seg
+    if n == 0:
+        return false
+    define c0: String as char at 0 of seg
+    define ok0: Bool as (c0 >= "a" and c0 <= "z") or (c0 >= "A" and c0 <= "Z") or c0 == "_"
+    if not ok0:
+        return false
+    for i from 1 to n - 1:
+        define c: String as char at i of seg
+        define ok: Bool as (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+        if not ok:
+            return false
+    return true
+
+function is_valid_module_name(mod_name: String) -> Bool:
+    define clean: String as ""
+    for i from 0 to length of string mod_name - 1:
+        define ch: String as char at i of mod_name
+        if ch != " ":
+            set clean to clean + ch
+    if length of string clean == 0:
+        return false
+    if clean starts with "/" or clean ends with "/" or clean contains "\\":
+        return false
+    define segs: List<String> as split clean by "/"
+    for each seg in segs:
+        if seg == "" or seg == "." or seg == "..":
+            return false
+        if not is_valid_ident_segment(seg):
+            return false
+    return true
+
+function is_path_within_root(mod_path: String, root_dir: String) -> Bool:
+    if root_dir == "." or length of string root_dir == 0:
+        if mod_path starts with "/" or mod_path == ".." or mod_path starts with "../":
+            return false
+        return true
+    if root_dir == "/":
+        return mod_path starts with "/"
+    return mod_path starts with (root_dir + "/")
+
 function resolve_module_path(base_dir: String, mod_name: String) -> String:
     define clean_mod: String as ""
     for i from 0 to length of string mod_name - 1:
@@ -1031,16 +1092,28 @@ function resolve_module_path(base_dir: String, mod_name: String) -> String:
         set raw to base_dir + "/" + clean_mod + ".meme"
     return normalize_file_path(raw)
 
-function load_module(mod_name: String, base_dir: String, call_stack: List<String>, stack_names: List<String>, use_line: Int, cache: List<ModuleExports>) -> ModuleExports:
-    define mod_path: String as resolve_module_path(base_dir, mod_name)
+function load_module(mod_name: String, base_dir: String, call_stack: List<String>, stack_names: List<String>, use_line: Int, cache: List<ModuleExports>, root_dir: String) -> LoadModuleResult:
     define empty_recs: List<RecordDef> as empty List<RecordDef>
     define empty_fns: List<FnDef> as empty List<FnDef>
     define errs: List<TypeError> as empty List<TypeError>
 
+    if not is_valid_module_name(mod_name):
+        append TypeError(line=use_line, message="Invalid module path: " + mod_name) to errs
+        define bad_exp: ModuleExports as ModuleExports(module_name=mod_name, module_path="", records=empty_recs, functions=empty_fns, errors=errs)
+        return LoadModuleResult(exports=bad_exp, cache=cache)
+
+    define mod_path: String as resolve_module_path(base_dir, mod_name)
+    if not is_path_within_root(mod_path, root_dir):
+        append TypeError(line=use_line, message="Module path escapes root directory: " + mod_name) to errs
+        define esc_exp: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+        return LoadModuleResult(exports=esc_exp, cache=cache)
+
     # 1. Check cache
     for each cached in cache:
         if cached.module_path == mod_path:
-            return cached
+            define empty_cached_errs: List<TypeError> as empty List<TypeError>
+            define hit_exp: ModuleExports as ModuleExports(module_name=cached.module_name, module_path=cached.module_path, records=cached.records, functions=cached.functions, errors=empty_cached_errs)
+            return LoadModuleResult(exports=hit_exp, cache=cache)
 
     # 2. Check for circular import in call_stack
     define stack_len: Int as length of call_stack
@@ -1055,20 +1128,29 @@ function load_module(mod_name: String, base_dir: String, call_stack: List<String
             set cycle_str to cycle_str + stack_names[i] + " -> "
         set cycle_str to cycle_str + mod_name
         append TypeError(line=use_line, message="Circular import detected: " + cycle_str) to errs
-        return ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+        define cyc_exp: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+        return LoadModuleResult(exports=cyc_exp, cache=cache)
 
     # 3. Check if file exists / read content
     define content_opt: Optional<String> as read string from file mod_path or else nothing
     if content_opt is nothing:
         append TypeError(line=use_line, message="Module file not found: " + mod_path) to errs
-        return ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+        define miss_exp: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+        define cache_miss: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=empty List<TypeError>)
+        define upd_cache_miss: List<ModuleExports> as cache
+        append cache_miss to upd_cache_miss
+        return LoadModuleResult(exports=miss_exp, cache=upd_cache_miss)
 
     # 4. Parse module file
     define content: String as value of content_opt
     define node_opt: Optional<Node> as parse_source(content)
     if node_opt is nothing:
         append TypeError(line=use_line, message="failed to parse module file: " + mod_path) to errs
-        return ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+        define parse_exp: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=errs)
+        define cache_parse: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=empty_recs, functions=empty_fns, errors=empty List<TypeError>)
+        define upd_cache_parse: List<ModuleExports> as cache
+        append cache_parse to upd_cache_parse
+        return LoadModuleResult(exports=parse_exp, cache=upd_cache_parse)
 
     define root: Node as value of node_opt
 
@@ -1088,9 +1170,9 @@ function load_module(mod_name: String, base_dir: String, call_stack: List<String
         append n to next_names
     append mod_name to next_names
 
-    # 7. Verify the module file
-    define v_res: VerifyResult as check_file_ast_scoped(root, mod_path, next_stack, next_names, cache)
-    for each e in v_res.errors:
+    # 7. Verify the module file and thread updated cache back out
+    define scoped_res: ScopedVerifyResult as check_file_ast_scoped(root, mod_path, next_stack, next_names, cache, root_dir)
+    for each e in scoped_res.result.errors:
         append e to errs
 
     # 8. Extract the module's own exported records and functions from root
@@ -1131,21 +1213,26 @@ function load_module(mod_name: String, base_dir: String, call_stack: List<String
             append FnDef(name=fn_name, param_names=p_names, param_types=p_types, ret_type=ret_type) to mod_functions
 
     define result: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=mod_records, functions=mod_functions, errors=errs)
-    append result to cache
-    return result
+    define cached_entry: ModuleExports as ModuleExports(module_name=mod_name, module_path=mod_path, records=mod_records, functions=mod_functions, errors=empty List<TypeError>)
+    define updated_cache: List<ModuleExports> as scoped_res.cache
+    append cached_entry to updated_cache
+    return LoadModuleResult(exports=result, cache=updated_cache)
 
-function check_file_ast_scoped(root: Node, path: String, call_stack: List<String>, stack_names: List<String>, cache: List<ModuleExports>) -> VerifyResult:
+function check_file_ast_scoped(root: Node, path: String, call_stack: List<String>, stack_names: List<String>, cache: List<ModuleExports>, root_dir: String) -> ScopedVerifyResult:
     define records: List<RecordDef> as empty List<RecordDef>
     define functions: List<FnDef> as empty List<FnDef>
     define all_errors: List<TypeError> as empty List<TypeError>
     define checked_count: Int as 0
     define base_dir: String as get_parent_dir(path)
+    define cur_cache: List<ModuleExports> as cache
 
     # Pass 1: Process `use` statements, collect records in declare order, and register function signatures
     for each stmt in root.children:
         if stmt.kind == "use":
             define mod_name: String as stmt.value
-            define mod_res: ModuleExports as load_module(mod_name, base_dir, call_stack, stack_names, stmt.line, cache)
+            define load_res: LoadModuleResult as load_module(mod_name, base_dir, call_stack, stack_names, stmt.line, cur_cache, root_dir)
+            set cur_cache to load_res.cache
+            define mod_res: ModuleExports as load_res.exports
             for each e in mod_res.errors:
                 append e to all_errors
             for each r in mod_res.records:
@@ -1225,7 +1312,11 @@ function check_file_ast_scoped(root: Node, path: String, call_stack: List<String
     # Pass 2: Check all statements
     define current_symbols: List<VarSymbol> as empty List<VarSymbol>
     for each stmt in root.children:
-        if stmt.kind == "comment" or stmt.kind == "opaque":
+        if stmt.kind == "comment":
+            continue
+        if stmt.kind == "opaque":
+            if stmt.value == "max statement depth exceeded" or stmt.value == "max expression depth exceeded":
+                append TypeError(line=stmt.line, message=stmt.value) to all_errors
             continue
         set checked_count to checked_count + 1
         define stmt_res: CheckStmtResult as check_stmt(stmt, current_symbols, records, functions, 0, "", false)
@@ -1233,16 +1324,19 @@ function check_file_ast_scoped(root: Node, path: String, call_stack: List<String
         for each e in stmt_res.errors:
             append e to all_errors
 
-    return VerifyResult(path=path, statements_checked=checked_count, errors=all_errors)
+    return ScopedVerifyResult(result=VerifyResult(path=path, statements_checked=checked_count, errors=all_errors), cache=cur_cache)
 
 function check_file_ast(root: Node, path: String) -> VerifyResult:
-    define root_stem: String as get_file_stem(path)
+    define norm_path: String as normalize_file_path(path)
+    define root_dir: String as get_parent_dir(norm_path)
+    define root_stem: String as get_file_stem(norm_path)
     define call_stack: List<String> as empty List<String>
     define stack_names: List<String> as empty List<String>
-    append path to call_stack
+    append norm_path to call_stack
     append root_stem to stack_names
     define cache: List<ModuleExports> as empty List<ModuleExports>
-    return check_file_ast_scoped(root, path, call_stack, stack_names, cache)
+    define scoped_res: ScopedVerifyResult as check_file_ast_scoped(root, norm_path, call_stack, stack_names, cache, root_dir)
+    return scoped_res.result
 
 function verify_source(source: String, path: String) -> VerifyResult:
     define node_opt: Optional<Node> as parse_source(source)

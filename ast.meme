@@ -32,6 +32,8 @@ function indent_spaces(level: Int) -> String:
     return res
 
 function node_to_string(node: Node, level: Int) -> String:
+    if level > 128:
+        return indent_spaces(128) + "... (max depth)\n"
     define ind: String as indent_spaces(level)
     define out: String as ind + node.kind
     if length of string node.value > 0:
@@ -48,18 +50,25 @@ function emit_tree_text(node: Node) -> Void:
     define text: String as node_to_string(node, 0)
     print text
 
-function count_opaque_nodes(node: Node) -> Int:
+function count_opaque_nodes_depth(node: Node, depth: Int) -> Int:
+    if depth > 512:
+        return 0
     define count: Int as 0
     if node.kind == "opaque":
         set count to count + 1
     if node.child is not nothing:
         define ch: Node as value of node.child
-        set count to count + count_opaque_nodes(ch)
+        set count to count + count_opaque_nodes_depth(ch, depth + 1)
     for each c in node.children:
-        set count to count + count_opaque_nodes(c)
+        set count to count + count_opaque_nodes_depth(c, depth + 1)
     return count
 
-function trees_equal(a: Node, b: Node) -> Bool:
+function count_opaque_nodes(node: Node) -> Int:
+    return count_opaque_nodes_depth(node, 0)
+
+function trees_equal_depth(a: Node, b: Node, depth: Int) -> Bool:
+    if depth > 512:
+        return false
     if a.kind != b.kind:
         return false
     if a.value != b.value:
@@ -71,15 +80,18 @@ function trees_equal(a: Node, b: Node) -> Bool:
     if a.child is not nothing and b.child is not nothing:
         define ch_a: Node as value of a.child
         define ch_b: Node as value of b.child
-        if not trees_equal(ch_a, ch_b):
+        if not trees_equal_depth(ch_a, ch_b, depth + 1):
             return false
     if length of a.children != length of b.children:
         return false
     define n: Int as length of a.children
     for i from 0 to n - 1:
-        if not trees_equal(a.children[i], b.children[i]):
+        if not trees_equal_depth(a.children[i], b.children[i], depth + 1):
             return false
     return true
+
+function trees_equal(a: Node, b: Node) -> Bool:
+    return trees_equal_depth(a, b, 0)
 
 function tree_diff(a: Node, b: Node, path: String) -> String:
     if a.kind != b.kind:

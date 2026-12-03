@@ -41,9 +41,9 @@ function find_matching_paren(tokens: List<Token>, open_pos: Int, end_pos: Int) -
                 return i
     return -1
 
-function parse_expr_list(tokens: List<Token>, start_pos: Int, end_pos: Int) -> List<Node>:
+function parse_expr_list_depth(tokens: List<Token>, start_pos: Int, end_pos: Int, depth: Int) -> List<Node>:
     define result: List<Node> as empty List<Node>
-    if start_pos >= end_pos:
+    if depth > 128 or start_pos >= end_pos:
         return result
     define p_depth: Int as 0
     define b_depth: Int as 0
@@ -60,27 +60,37 @@ function parse_expr_list(tokens: List<Token>, start_pos: Int, end_pos: Int) -> L
             set b_depth to b_depth - 1
         else if val == "," and p_depth == 0 and b_depth == 0:
             if i > cur_start:
-                define sub_res: ParseExprResult as parse_expr(tokens, cur_start, i)
+                define sub_res: ParseExprResult as parse_expr_depth(tokens, cur_start, i, depth + 1)
                 append sub_res.node to result
             set cur_start to i + 1
     if cur_start < end_pos:
-        define sub_res: ParseExprResult as parse_expr(tokens, cur_start, end_pos)
+        define sub_res: ParseExprResult as parse_expr_depth(tokens, cur_start, end_pos, depth + 1)
         append sub_res.node to result
     return result
 
-function parse_single_record_init(tokens: List<Token>, start_pos: Int, end_pos: Int) -> Node:
+function parse_expr_list(tokens: List<Token>, start_pos: Int, end_pos: Int) -> List<Node>:
+    return parse_expr_list_depth(tokens, start_pos, end_pos, 0)
+
+function parse_single_record_init_depth(tokens: List<Token>, start_pos: Int, end_pos: Int, depth: Int) -> Node:
+    if start_pos >= end_pos:
+        return make_opaque("", 1)
     define tok0: Token as tokens[start_pos]
+    if depth > 128:
+        return make_opaque("max expression depth exceeded", tok0.line)
     if start_pos + 1 < end_pos:
         if tokens[start_pos + 1].value == "=":
             define field_name: String as tok0.value
-            define expr_res: ParseExprResult as parse_expr(tokens, start_pos + 2, end_pos)
+            define expr_res: ParseExprResult as parse_expr_depth(tokens, start_pos + 2, end_pos, depth + 1)
             return make_wrapper("field_init", field_name, tok0.line, expr_res.node)
-    define fallback: ParseExprResult as parse_expr(tokens, start_pos, end_pos)
+    define fallback: ParseExprResult as parse_expr_depth(tokens, start_pos, end_pos, depth + 1)
     return fallback.node
 
-function parse_record_inits(tokens: List<Token>, start_pos: Int, end_pos: Int) -> List<Node>:
+function parse_single_record_init(tokens: List<Token>, start_pos: Int, end_pos: Int) -> Node:
+    return parse_single_record_init_depth(tokens, start_pos, end_pos, 0)
+
+function parse_record_inits_depth(tokens: List<Token>, start_pos: Int, end_pos: Int, depth: Int) -> List<Node>:
     define result: List<Node> as empty List<Node>
-    if start_pos >= end_pos:
+    if depth > 128 or start_pos >= end_pos:
         return result
     define p_depth: Int as 0
     define b_depth: Int as 0
@@ -97,13 +107,16 @@ function parse_record_inits(tokens: List<Token>, start_pos: Int, end_pos: Int) -
             set b_depth to b_depth - 1
         else if val == "," and p_depth == 0 and b_depth == 0:
             if i > cur_start:
-                define item_node: Node as parse_single_record_init(tokens, cur_start, i)
+                define item_node: Node as parse_single_record_init_depth(tokens, cur_start, i, depth + 1)
                 append item_node to result
             set cur_start to i + 1
     if cur_start < end_pos:
-        define item_node: Node as parse_single_record_init(tokens, cur_start, end_pos)
+        define item_node: Node as parse_single_record_init_depth(tokens, cur_start, end_pos, depth + 1)
         append item_node to result
     return result
+
+function parse_record_inits(tokens: List<Token>, start_pos: Int, end_pos: Int) -> List<Node>:
+    return parse_record_inits_depth(tokens, start_pos, end_pos, 0)
 
 function parse_empty_collection(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprResult:
     define tok0: Token as tokens[pos]
@@ -130,10 +143,12 @@ function parse_empty_collection(tokens: List<Token>, pos: Int, end_pos: Int) -> 
     define type_str: String as tok1.value
     return ParseExprResult(node=make_leaf("empty_collection", type_str, tok0.line), next_pos=pos + 2, has_error=false)
 
-function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int, paren_map: List<Int>, base_pos: Int) -> ParseExprResult:
+function parse_postfix_operand_depth(tokens: List<Token>, start_pos: Int, end_pos: Int, paren_map: List<Int>, base_pos: Int, depth: Int) -> ParseExprResult:
     if start_pos >= end_pos:
         define empty_list: List<Node> as empty List<Node>
         return ParseExprResult(node=Node(kind="empty", value="", line=1, child=nothing, children=empty_list), next_pos=start_pos, has_error=true)
+    if depth > 128:
+        return ParseExprResult(node=make_opaque("max expression depth exceeded", tokens[start_pos].line), next_pos=end_pos, has_error=true)
 
     define cur_pos: Int as start_pos
     define unary_kinds: List<String> as empty List<String>
@@ -169,6 +184,8 @@ function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int
             set cur_pos to cur_pos + 2
         else:
             break
+        if length of unary_kinds > 128:
+            return ParseExprResult(node=make_opaque("max expression depth exceeded", u_tok.line), next_pos=end_pos, has_error=true)
 
     if cur_pos >= end_pos:
         define empty_list: List<Node> as empty List<Node>
@@ -193,7 +210,7 @@ function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int
         define offset: Int as cur_pos - base_pos
         if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
             define r_paren: Int as paren_map[offset]
-            define inner_res: ParseExprResult as parse_expr(tokens, cur_pos + 1, r_paren)
+            define inner_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 1, r_paren, depth + 1)
             set prim_node to inner_res.node
             set cur_pos to r_paren + 1
         else:
@@ -202,7 +219,7 @@ function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int
         define offset: Int as cur_pos - base_pos
         if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
             define r_bracket: Int as paren_map[offset]
-            define elements: List<Node> as parse_expr_list(tokens, cur_pos + 1, r_bracket)
+            define elements: List<Node> as parse_expr_list_depth(tokens, cur_pos + 1, r_bracket, depth + 1)
             set prim_node to make_block("list", "", tok.line, elements)
             set cur_pos to r_bracket + 1
         else:
@@ -220,13 +237,17 @@ function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int
         set cur_pos to cur_pos + 1
 
     # Postfix chain
+    define postfix_steps: Int as 0
     while cur_pos < end_pos:
+        set postfix_steps to postfix_steps + 1
+        if postfix_steps > 128:
+            return ParseExprResult(node=make_opaque("max expression depth exceeded", tokens[cur_pos].line), next_pos=end_pos, has_error=true)
         define ptok: Token as tokens[cur_pos]
         if ptok.value == "[":
             define offset: Int as cur_pos - base_pos
             if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
                 define r_bracket: Int as paren_map[offset]
-                define idx_res: ParseExprResult as parse_expr(tokens, cur_pos + 1, r_bracket)
+                define idx_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 1, r_bracket, depth + 1)
                 define ch_list: List<Node> as empty List<Node>
                 append idx_res.node to ch_list
                 set prim_node to make_node("index", "", ptok.line, optional prim_node, ch_list)
@@ -246,10 +267,10 @@ function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int
             if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
                 define r_paren: Int as paren_map[offset]
                 if cur_pos + 2 < r_paren and tokens[cur_pos + 2].value == "=":
-                    define inits: List<Node> as parse_record_inits(tokens, cur_pos + 1, r_paren)
+                    define inits: List<Node> as parse_record_inits_depth(tokens, cur_pos + 1, r_paren, depth + 1)
                     set prim_node to make_block("record_init", prim_node.value, ptok.line, inits)
                 else:
-                    define args: List<Node> as parse_expr_list(tokens, cur_pos + 1, r_paren)
+                    define args: List<Node> as parse_expr_list_depth(tokens, cur_pos + 1, r_paren, depth + 1)
                     set prim_node to make_block("call", prim_node.value, ptok.line, args)
                 set cur_pos to r_paren + 1
             else:
@@ -270,10 +291,15 @@ function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int
 
     return ParseExprResult(node=prim_node, next_pos=cur_pos, has_error=false)
 
-function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprResult:
+function parse_postfix_operand(tokens: List<Token>, start_pos: Int, end_pos: Int, paren_map: List<Int>, base_pos: Int) -> ParseExprResult:
+    return parse_postfix_operand_depth(tokens, start_pos, end_pos, paren_map, base_pos, 0)
+
+function parse_expr_depth(tokens: List<Token>, pos: Int, end_pos: Int, depth: Int) -> ParseExprResult:
     if pos >= end_pos:
         define empty_list: List<Node> as empty List<Node>
         return ParseExprResult(node=Node(kind="empty", value="", line=1, child=nothing, children=empty_list), next_pos=pos, has_error=true)
+    if depth > 128:
+        return ParseExprResult(node=make_opaque("max expression depth exceeded", tokens[pos].line), next_pos=end_pos, has_error=true)
 
     # 1. Precompute matching parens and brackets for this expression span
     define span_len: Int as end_pos - pos
@@ -313,6 +339,7 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
 
     define cur_pos: Int as pos
     define expecting_operand: Bool as true
+    define binop_count: Int as 0
 
     while cur_pos < end_pos:
         if expecting_operand:
@@ -378,11 +405,14 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                     set cur_pos to cur_pos + 2
                 else:
                     break
+                if length of unary_kinds > 128:
+                    return ParseExprResult(node=make_opaque("max expression depth exceeded", u_tok.line), next_pos=end_pos, has_error=true)
 
             if cur_pos >= end_pos:
                 break
 
             # Parse primary
+            define iter_start: Int as cur_pos
             define tok: Token as tokens[cur_pos]
             define prim_node: Node as make_leaf("empty", "", tok.line)
 
@@ -402,19 +432,21 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                 define offset: Int as cur_pos - pos
                 if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
                     define r_paren: Int as paren_map[offset]
-                    define inner_res: ParseExprResult as parse_expr(tokens, cur_pos + 1, r_paren)
+                    define inner_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 1, r_paren, depth + 1)
                     set prim_node to inner_res.node
                     set cur_pos to r_paren + 1
                 else:
+                    set prim_node to make_opaque("(", tok.line)
                     set cur_pos to cur_pos + 1
             else if tok.value == "[":
                 define offset: Int as cur_pos - pos
                 if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
                     define r_bracket: Int as paren_map[offset]
-                    define elements: List<Node> as parse_expr_list(tokens, cur_pos + 1, r_bracket)
+                    define elements: List<Node> as parse_expr_list_depth(tokens, cur_pos + 1, r_bracket, depth + 1)
                     set prim_node to make_block("list", "", tok.line, elements)
                     set cur_pos to r_bracket + 1
                 else:
+                    set prim_node to make_opaque("[", tok.line)
                     set cur_pos to cur_pos + 1
             else if tok.value == "empty":
                 define emp_res: ParseExprResult as parse_empty_collection(tokens, cur_pos, end_pos)
@@ -436,13 +468,16 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                             break
                         set scan_i to scan_i + 1
                 if of_pos != -1:
-                    define i_res: ParseExprResult as parse_expr(tokens, cur_pos + 2, of_pos)
-                    define s_res: ParseExprResult as parse_postfix_operand(tokens, of_pos + 1, end_pos, paren_map, pos)
+                    define i_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 2, of_pos, depth + 1)
+                    define s_res: ParseExprResult as parse_postfix_operand_depth(tokens, of_pos + 1, end_pos, paren_map, pos, depth + 1)
                     define ch_list: List<Node> as empty List<Node>
                     append i_res.node to ch_list
                     append s_res.node to ch_list
                     set prim_node to make_block("builtin", "char_at", tok.line, ch_list)
                     set cur_pos to s_res.next_pos
+                else:
+                    set prim_node to make_opaque(tokens_to_string(tokens, cur_pos, cur_pos + 2), tok.line)
+                    set cur_pos to cur_pos + 2
             else if tok.value == "slice":
                 define from_pos: Int as -1
                 define to_pos: Int as -1
@@ -458,15 +493,18 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                             set to_pos to scan_i
                         set scan_i to scan_i + 1
                 if from_pos != -1 and to_pos != -1 and from_pos < to_pos:
-                    define s_res: ParseExprResult as parse_expr(tokens, cur_pos + 1, from_pos)
-                    define a_res: ParseExprResult as parse_expr(tokens, from_pos + 1, to_pos)
-                    define b_res: ParseExprResult as parse_postfix_operand(tokens, to_pos + 1, end_pos, paren_map, pos)
+                    define s_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 1, from_pos, depth + 1)
+                    define a_res: ParseExprResult as parse_expr_depth(tokens, from_pos + 1, to_pos, depth + 1)
+                    define b_res: ParseExprResult as parse_postfix_operand_depth(tokens, to_pos + 1, end_pos, paren_map, pos, depth + 1)
                     define ch_list: List<Node> as empty List<Node>
                     append s_res.node to ch_list
                     append a_res.node to ch_list
                     append b_res.node to ch_list
                     set prim_node to make_block("builtin", "slice", tok.line, ch_list)
                     set cur_pos to b_res.next_pos
+                else:
+                    set prim_node to make_opaque(tok.value, tok.line)
+                    set cur_pos to cur_pos + 1
             else if tok.value == "index" and cur_pos + 1 < end_pos and tokens[cur_pos + 1].value == "of":
                 define in_pos: Int as -1
                 define scan_i: Int as cur_pos + 2
@@ -480,14 +518,18 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                             break
                         set scan_i to scan_i + 1
                 if in_pos != -1:
-                    define x_res: ParseExprResult as parse_expr(tokens, cur_pos + 2, in_pos)
-                    define s_res: ParseExprResult as parse_postfix_operand(tokens, in_pos + 1, end_pos, paren_map, pos)
+                    define x_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 2, in_pos, depth + 1)
+                    define s_res: ParseExprResult as parse_postfix_operand_depth(tokens, in_pos + 1, end_pos, paren_map, pos, depth + 1)
                     define ch_list: List<Node> as empty List<Node>
                     append x_res.node to ch_list
                     append s_res.node to ch_list
                     set prim_node to make_block("builtin", "index_of", tok.line, ch_list)
                     set cur_pos to s_res.next_pos
+                else:
+                    set prim_node to make_opaque(tokens_to_string(tokens, cur_pos, cur_pos + 2), tok.line)
+                    set cur_pos to cur_pos + 2
             else if tok.value == "read":
+                define read_handled: Bool as false
                 if cur_pos + 1 < end_pos and tokens[cur_pos + 1].value == "json":
                     if cur_pos + 3 < end_pos and (tokens[cur_pos + 2].value == "record" or tokens[cur_pos + 2].value == "records"):
                         define rec_name: String as tokens[cur_pos + 3].value
@@ -505,8 +547,9 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                                     set or_pos to scan_f
                                 set scan_f to scan_f + 1
                         if file_pos != -1 and or_pos != -1 and file_pos < or_pos:
-                            define p_res: ParseExprResult as parse_expr(tokens, file_pos + 1, or_pos)
-                            define d_res: ParseExprResult as parse_postfix_operand(tokens, or_pos + 2, end_pos, paren_map, pos)
+                            set read_handled to true
+                            define p_res: ParseExprResult as parse_expr_depth(tokens, file_pos + 1, or_pos, depth + 1)
+                            define d_res: ParseExprResult as parse_postfix_operand_depth(tokens, or_pos + 2, end_pos, paren_map, pos, depth + 1)
                             define ch_list: List<Node> as empty List<Node>
                             append p_res.node to ch_list
                             append d_res.node to ch_list
@@ -530,18 +573,23 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                                     set or_pos to scan_a
                                 set scan_a to scan_a + 1
                         if as_pos != -1 and or_pos != -1 and as_pos < or_pos:
-                            define p_res: ParseExprResult as parse_expr(tokens, cur_pos + 3, as_pos)
+                            set read_handled to true
+                            define p_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 3, as_pos, depth + 1)
                             define t_str: String as tokens_to_string(tokens, as_pos + 1, or_pos)
-                            define d_res: ParseExprResult as parse_postfix_operand(tokens, or_pos + 2, end_pos, paren_map, pos)
+                            define d_res: ParseExprResult as parse_postfix_operand_depth(tokens, or_pos + 2, end_pos, paren_map, pos, depth + 1)
                             define ch_list: List<Node> as empty List<Node>
                             append p_res.node to ch_list
                             append d_res.node to ch_list
                             set prim_node to make_block("builtin", "read_json_file: " + t_str, tok.line, ch_list)
                             set cur_pos to d_res.next_pos
                 else if cur_pos + 1 < end_pos:
+                    set read_handled to true
                     define type_val: String as tokens[cur_pos + 1].value
                     set prim_node to make_leaf("builtin", "read " + type_val, tok.line)
                     set cur_pos to cur_pos + 2
+                if not read_handled:
+                    set prim_node to make_opaque(tok.value, tok.line)
+                    set cur_pos to cur_pos + 1
             else if tok.kind == "identifier" or tok.value == "true" or tok.value == "false" or tok.value == "value" or tok.value == "the":
                 set prim_node to make_leaf("identifier", tok.value, tok.line)
                 set cur_pos to cur_pos + 1
@@ -576,14 +624,21 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                 set prim_node to make_opaque(raw_text, tok.line)
                 set cur_pos to span_end
 
+            if cur_pos <= iter_start:
+                set cur_pos to iter_start + 1
+
             # Postfix chain
+            define postfix_steps: Int as 0
             while cur_pos < end_pos:
+                set postfix_steps to postfix_steps + 1
+                if postfix_steps > 128:
+                    return ParseExprResult(node=make_opaque("max expression depth exceeded", tokens[cur_pos].line), next_pos=end_pos, has_error=true)
                 define ptok: Token as tokens[cur_pos]
                 if ptok.value == "[":
                     define offset: Int as cur_pos - pos
                     if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
                         define r_bracket: Int as paren_map[offset]
-                        define idx_res: ParseExprResult as parse_expr(tokens, cur_pos + 1, r_bracket)
+                        define idx_res: ParseExprResult as parse_expr_depth(tokens, cur_pos + 1, r_bracket, depth + 1)
                         define ch_list: List<Node> as empty List<Node>
                         append idx_res.node to ch_list
                         set prim_node to make_node("index", "", ptok.line, optional prim_node, ch_list)
@@ -603,10 +658,10 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
                     if offset >= 0 and offset < length of paren_map and paren_map[offset] != -1:
                         define r_paren: Int as paren_map[offset]
                         if cur_pos + 2 < r_paren and tokens[cur_pos + 2].value == "=":
-                            define inits: List<Node> as parse_record_inits(tokens, cur_pos + 1, r_paren)
+                            define inits: List<Node> as parse_record_inits_depth(tokens, cur_pos + 1, r_paren, depth + 1)
                             set prim_node to make_block("record_init", prim_node.value, ptok.line, inits)
                         else:
-                            define args: List<Node> as parse_expr_list(tokens, cur_pos + 1, r_paren)
+                            define args: List<Node> as parse_expr_list_depth(tokens, cur_pos + 1, r_paren, depth + 1)
                             set prim_node to make_block("call", prim_node.value, ptok.line, args)
                         set cur_pos to r_paren + 1
                     else:
@@ -630,6 +685,9 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
 
         else:
             # Infix position
+            set binop_count to binop_count + 1
+            if binop_count > 128:
+                return ParseExprResult(node=make_opaque("max expression depth exceeded", tokens[cur_pos].line), next_pos=end_pos, has_error=true)
             define tok: Token as tokens[cur_pos]
 
             # Comparison postfix: is not nothing / is nothing
@@ -780,3 +838,6 @@ function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprRes
         return ParseExprResult(node=Node(kind="empty", value="", line=1, child=nothing, children=empty_list), next_pos=cur_pos, has_error=true)
 
     return ParseExprResult(node=node_stack[0], next_pos=cur_pos, has_error=false)
+
+function parse_expr(tokens: List<Token>, pos: Int, end_pos: Int) -> ParseExprResult:
+    return parse_expr_depth(tokens, pos, end_pos, 0)

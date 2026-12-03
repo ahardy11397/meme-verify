@@ -112,10 +112,18 @@ function parse_record_fields(lines: List<Line>, start_idx: Int, end_idx: Int, mi
         set idx to idx + 1
     return ParseStmtListResult(statements=fields, next_pos=idx)
 
-function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_indent: Int) -> ParseStmtListResult:
+function parse_statements_depth(lines: List<Line>, start_idx: Int, end_idx: Int, min_indent: Int, depth: Int) -> ParseStmtListResult:
     define statements: List<Node> as empty List<Node>
     define empty_nodes: List<Node> as empty List<Node>
     define idx: Int as start_idx
+    if depth > 128:
+        define err_line: Int as 1
+        if idx < end_idx:
+            set err_line to lines[idx].line
+        while idx < end_idx and lines[idx].col >= min_indent:
+            set idx to idx + 1
+        append make_opaque("max statement depth exceeded", err_line) to statements
+        return ParseStmtListResult(statements=statements, next_pos=idx)
     while idx < end_idx:
         define l: Line as lines[idx]
         define col: Int as l.col
@@ -173,7 +181,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
                         set type_end to num_toks - 1
                     set ret_type to type_tokens_to_string(l_tokens, close_paren + 2, type_end)
             define sig_node: Node as make_block("signature", "-> " + ret_type, stmt_line, params)
-            define body_res: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+            define body_res: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
             define stmt_node: Node as make_node("function", fn_name, stmt_line, optional sig_node, body_res.statements)
             append stmt_node to statements
             set idx to body_res.next_pos
@@ -184,7 +192,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
             define t_name: String as ""
             if num_toks > 1:
                 set t_name to l_tokens[1].value
-            define body_res: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+            define body_res: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
             define stmt_node: Node as make_block("test", t_name, stmt_line, body_res.statements)
             append stmt_node to statements
             set idx to body_res.next_pos
@@ -253,7 +261,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
             if l_tokens[num_toks - 1].value == ":":
                 set cond_end to num_toks - 1
             define cond_res: ParseExprResult as parse_expr(l_tokens, 1, cond_end)
-            define body_res: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+            define body_res: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
             define branches: List<Node> as empty List<Node>
             define if_branch: Node as make_node("branch", "if", stmt_line, optional cond_res.node, body_res.statements)
             append if_branch to branches
@@ -281,12 +289,12 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
                         if e_toks[e_num - 1].value == ":":
                             set eif_cond_end to e_num - 1
                         define eif_cond: ParseExprResult as parse_expr(e_toks, 2, eif_cond_end)
-                        define eif_body: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+                        define eif_body: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
                         define eif_branch: Node as make_node("branch", "else if", b_line, optional eif_cond.node, eif_body.statements)
                         append eif_branch to branches
                         set idx to eif_body.next_pos
                     else:
-                        define else_body: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+                        define else_body: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
                         define else_branch: Node as make_block("branch", "else", b_line, else_body.statements)
                         append else_branch to branches
                         set idx to else_body.next_pos
@@ -310,7 +318,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
                 if l_tokens[num_toks - 1].value == ":":
                     set expr_end to num_toks - 1
                 define coll_res: ParseExprResult as parse_expr(l_tokens, in_pos + 1, expr_end)
-                define body_res: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+                define body_res: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
                 define stmt_node: Node as make_node("for-each", name_str, stmt_line, optional coll_res.node, body_res.statements)
                 append stmt_node to statements
                 set idx to body_res.next_pos
@@ -336,7 +344,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
                 append start_res.node to range_ch
                 append end_res.node to range_ch
                 define range_node: Node as make_block("range", "", stmt_line, range_ch)
-                define body_res: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+                define body_res: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
                 define stmt_node: Node as make_node("for-range", name_str, stmt_line, optional range_node, body_res.statements)
                 append stmt_node to statements
                 set idx to body_res.next_pos
@@ -348,7 +356,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
             if l_tokens[num_toks - 1].value == ":":
                 set cond_end to num_toks - 1
             define cond_res: ParseExprResult as parse_expr(l_tokens, 1, cond_end)
-            define body_res: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+            define body_res: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
             define stmt_node: Node as make_node("while", "", stmt_line, optional cond_res.node, body_res.statements)
             append stmt_node to statements
             set idx to body_res.next_pos
@@ -383,7 +391,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
             set idx to idx + 1
 
         # 14. call <name>(<args>)
-        else if tok.value == "call":
+        else if tok.value == "call" and num_toks > 1:
             define fn_name: String as l_tokens[1].value
             define open_paren: Int as -1
             for i from 1 to num_toks - 1:
@@ -490,7 +498,7 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
         if not is_handled:
             define raw: String as tokens_to_string(l_tokens, 0, num_toks)
             if idx + 1 < end_idx and lines[idx + 1].col > col:
-                define body_res: ParseStmtListResult as parse_statements(lines, idx + 1, end_idx, col + 1)
+                define body_res: ParseStmtListResult as parse_statements_depth(lines, idx + 1, end_idx, col + 1, depth + 1)
                 define stmt_node: Node as make_block("opaque", raw, stmt_line, body_res.statements)
                 append stmt_node to statements
                 set idx to body_res.next_pos
@@ -500,6 +508,9 @@ function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_i
                 set idx to idx + 1
 
     return ParseStmtListResult(statements=statements, next_pos=idx)
+
+function parse_statements(lines: List<Line>, start_idx: Int, end_idx: Int, min_indent: Int) -> ParseStmtListResult:
+    return parse_statements_depth(lines, start_idx, end_idx, min_indent, 0)
 
 function parse_source(source: String) -> Optional<Node>:
     define tokens: List<Token> as tokenize(source)

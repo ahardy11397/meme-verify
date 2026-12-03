@@ -1,0 +1,111 @@
+use ../../ast
+use ../../checker
+
+test diamond_dag_cache_prevents_exponential_blowup_test:
+    create directory "tests/tmp/diamond"
+    define leaf_src: String as "function fn_leaf() -> Int:\n    return 1\n"
+    write file "tests/tmp/diamond/d18.meme" with leaf_src
+    for idx_rev from 0 to 17:
+        define lvl: Int as 17 - idx_rev
+        define nxt: Int as lvl + 1
+        define s_lvl: String as text of lvl
+        define s_nxt: String as text of nxt
+        if lvl == 0:
+            define main_src: String as "use d1a\nuse d1b\ndefine out: Int as fn_1_a() + fn_1_b()\nprint out\n"
+            write file "tests/tmp/diamond/d0.meme" with main_src
+        else if nxt == 18:
+            define a17: String as "use d18\nfunction fn_17_a() -> Int:\n    return fn_leaf()\n"
+            define b17: String as "use d18\nfunction fn_17_b() -> Int:\n    return fn_leaf()\n"
+            write file "tests/tmp/diamond/d17a.meme" with a17
+            write file "tests/tmp/diamond/d17b.meme" with b17
+        else:
+            define a_src: String as "use d" + s_nxt + "a\nuse d" + s_nxt + "b\nfunction fn_" + s_lvl + "_a() -> Int:\n    return fn_" + s_nxt + "_a() + fn_" + s_nxt + "_b()\n"
+            define b_src: String as "use d" + s_nxt + "a\nuse d" + s_nxt + "b\nfunction fn_" + s_lvl + "_b() -> Int:\n    return fn_" + s_nxt + "_a() + fn_" + s_nxt + "_b()\n"
+            write file ("tests/tmp/diamond/d" + s_lvl + "a.meme") with a_src
+            write file ("tests/tmp/diamond/d" + s_lvl + "b.meme") with b_src
+
+    define r: VerifyResult as verify_file("tests/tmp/diamond/d0.meme")
+    assert length of r.errors == 0
+    assert r.statements_checked > 0
+
+    delete file "tests/tmp/diamond/d0.meme"
+    delete file "tests/tmp/diamond/d18.meme"
+    for lvl from 1 to 17:
+        define s_lvl: String as text of lvl
+        delete file ("tests/tmp/diamond/d" + s_lvl + "a.meme")
+        delete file ("tests/tmp/diamond/d" + s_lvl + "b.meme")
+
+test path_traversal_use_rejected_test:
+    create directory "tests/tmp/escape_sub"
+    write file "tests/tmp/outside_secret.meme" with "function secret_fn() -> Int:\n    return 42\n"
+    write file "tests/tmp/escape_sub/parent_escape.meme" with "use ../outside_secret\nprint 1\n"
+    write file "tests/tmp/escape_sub/abs_escape.meme" with "use /etc/passwd\nprint 1\n"
+    write file "tests/tmp/escape_sub/sub_escape.meme" with "use sub/../../outside_secret\nprint 1\n"
+
+    define r1: VerifyResult as verify_file("tests/tmp/escape_sub/parent_escape.meme")
+    assert length of r1.errors > 0
+    assert r1.errors[0].message contains "Invalid module path"
+
+    define r2: VerifyResult as verify_file("tests/tmp/escape_sub/abs_escape.meme")
+    assert length of r2.errors > 0
+    assert r2.errors[0].message contains "Invalid module path"
+
+    define r3: VerifyResult as verify_file("tests/tmp/escape_sub/sub_escape.meme")
+    assert length of r3.errors > 0
+    assert r3.errors[0].message contains "Invalid module path"
+
+    delete file "tests/tmp/outside_secret.meme"
+    delete file "tests/tmp/escape_sub/parent_escape.meme"
+    delete file "tests/tmp/escape_sub/abs_escape.meme"
+    delete file "tests/tmp/escape_sub/sub_escape.meme"
+
+test diamond_dag_with_leaf_error_stays_bounded_test:
+    create directory "tests/tmp/diamond_err"
+    define leaf_bad: String as "function fn_leaf() -> Int:\n    return \"not an int\"\n"
+    write file "tests/tmp/diamond_err/d18.meme" with leaf_bad
+    for idx_rev from 0 to 17:
+        define lvl: Int as 17 - idx_rev
+        define nxt: Int as lvl + 1
+        define s_lvl: String as text of lvl
+        define s_nxt: String as text of nxt
+        if lvl == 0:
+            define main_src: String as "use d1a\nuse d1b\ndefine out: Int as fn_1_a() + fn_1_b()\nprint out\n"
+            write file "tests/tmp/diamond_err/d0.meme" with main_src
+        else if nxt == 18:
+            define a17: String as "use d18\nfunction fn_17_a() -> Int:\n    return fn_leaf()\n"
+            define b17: String as "use d18\nfunction fn_17_b() -> Int:\n    return fn_leaf()\n"
+            write file "tests/tmp/diamond_err/d17a.meme" with a17
+            write file "tests/tmp/diamond_err/d17b.meme" with b17
+        else:
+            define a_src: String as "use d" + s_nxt + "a\nuse d" + s_nxt + "b\nfunction fn_" + s_lvl + "_a() -> Int:\n    return fn_" + s_nxt + "_a() + fn_" + s_nxt + "_b()\n"
+            define b_src: String as "use d" + s_nxt + "a\nuse d" + s_nxt + "b\nfunction fn_" + s_lvl + "_b() -> Int:\n    return fn_" + s_nxt + "_a() + fn_" + s_nxt + "_b()\n"
+            write file ("tests/tmp/diamond_err/d" + s_lvl + "a.meme") with a_src
+            write file ("tests/tmp/diamond_err/d" + s_lvl + "b.meme") with b_src
+
+    define r_err: VerifyResult as verify_file("tests/tmp/diamond_err/d0.meme")
+    assert length of r_err.errors == 1
+
+    delete file "tests/tmp/diamond_err/d0.meme"
+    delete file "tests/tmp/diamond_err/d18.meme"
+    for lvl from 1 to 17:
+        define s_lvl: String as text of lvl
+        delete file ("tests/tmp/diamond_err/d" + s_lvl + "a.meme")
+        delete file ("tests/tmp/diamond_err/d" + s_lvl + "b.meme")
+
+test depth_capped_inputs_emit_type_errors_test:
+    define open_p: String as ""
+    define close_p: String as ""
+    for i from 1 to 200:
+        set open_p to open_p + "("
+        set close_p to close_p + ")"
+    define r_deep_expr: VerifyResult as verify_source(("define x: Int as " + open_p + "1" + close_p + "\n"), "deep_expr.meme")
+    assert length of r_deep_expr.errors > 0
+
+    define parts: List<String> as empty List<String>
+    define ind: String as ""
+    for i from 1 to 200:
+        append (ind + "if true:") to parts
+        set ind to ind + "  "
+    append (ind + "print 1") to parts
+    define r_deep_stmt: VerifyResult as verify_source(((join parts with "\n") + "\n"), "deep_stmt.meme")
+    assert length of r_deep_stmt.errors > 0
